@@ -1,0 +1,8 @@
+{
+  "heartbeat": true,
+  "markets": [
+    { "id": "XAUUSD", "label": "Oro XAU/USD", "gold": true, "source": "yahoo", "symbols": ["XAUUSD=X", "GC=F"], "tf": 15 },
+    { "id": "BTCUSD", "label": "Bitcoin", "source": "kraken", "pair": "XBTUSD", "tf": 15 },
+    { "id": "ETHUSD", "label": "Ethereum", "source": "kraken", "pair": "ETHUSD", "tf": 15 }
+  ]
+}
