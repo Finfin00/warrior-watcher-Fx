@@ -69,43 +69,63 @@ async function main(opts) {
   let state = {};
   try { state = JSON.parse(fs.readFileSync(sp, 'utf8')); } catch (e) {}
   const sent = [];
+  const L = []; let hadErr = false; // diario di questo controllo
   if (process.env.WATCHER_TEST === '1') { await notify(fetchImpl, topic, 'Test Warrior Watcher', 'Se leggi questo messaggio le notifiche funzionano.', 3, 'tada'); console.log('messaggio di prova inviato'); return sent; }
   for (const m of cfg.markets) {
     try {
       let m5 = (await SOURCES[m.source](fetchImpl, m, now)).filter(b => b.t + 300000 <= now); // solo candele chiuse
       m5.sort((a, b) => a.t - b.t);
-      if (!m5.length || now - (m5[m5.length - 1].t + 300000) > 20 * 60000) { console.log(m.id + ': mercato chiuso o dati fermi'); continue; }
+      if (!m5.length || now - (m5[m5.length - 1].t + 300000) > 20 * 60000) { console.log(m.id + ': mercato chiuso o dati fermi'); L.push({ market: m.id, verdict: 'CLOSED', reason: 'w_closed' }); continue; }
       const tf = m.tf || 15;
       let b = E.aggregate(m5, tf);
       if (b.length && b[b.length - 1].t + tf * 60000 > now) b.pop(); // ultima candela del timeframe non ancora chiusa
       const i = b.length - 1;
-      if (i < 70) { console.log(m.id + ': servono piu candele'); continue; }
+      if (i < 70) { console.log(m.id + ': servono piu candele'); L.push({ market: m.id, verdict: 'DATA', reason: 'w_data' }); continue; }
       const r = E.evaluate(b, i, params(m, b));
       const key = m.id + ':' + tf, barT = b[i].t;
       console.log(m.id + ' M' + tf + ' ' + new Date(barT).toISOString() + ' -> ' + r.verdict + (r.setup ? ' ' + r.setup : '') + ' (' + r.reason + ')');
+      L.push({ market: m.id, verdict: r.verdict, setup: r.setup || null, reason: r.reason, bar: barT });
       if (r.verdict === 'WAIT') continue;
       if ((state[key] || 0) >= barT) continue; // gia' notificato
       if (now - (barT + tf * 60000) > 45 * 60000) continue; // segnale troppo vecchio
       const hhmm = new Date(barT + tf * 60000).toISOString().slice(11, 16);
-      const body = r.verdict + ' ' + m.label + ' (M' + tf + ')\nEntrata ' + fmt(r.entry) + ' | SL ' + fmt(r.sl) +
-        '\nTP1 ' + fmt(r.tp[0]) + ' | TP2 ' + fmt(r.tp[1]) + ' | TP3 ' + fmt(r.tp[2]) +
-        '\nSetup ' + r.setup + ' | candela chiusa alle ' + hhmm + ' UTC' +
-        '\nStrategia FXT1 v' + VERSION + ' PROVVISORIA. Controlla il prezzo sul tuo grafico prima di entrare.';
-      await notify(fetchImpl, topic, 'FXT1 ' + r.verdict + ' ' + m.id, body, 4, r.verdict === 'BUY' ? 'chart_with_upwards_trend' : 'chart_with_downwards_trend');
+      const zA = Math.min(r.tp[0], r.tp[2]), zB = Math.max(r.tp[0], r.tp[2]);
+      const body = r.verdict + ' ' + m.label + ' (M' + tf + ')\nEntrata precisa ' + fmt(r.entry) + ' (puoi entrare nei dintorni)' +
+        '\nZona obiettivo ' + fmt(zA) + ' - ' + fmt(zB) + ': decidi tu dove fermarti' +
+        '\nNessuno SL (Full Margin): il rischio dipende dal margine che usi. Candela chiusa alle ' + hhmm + ' UTC.' +
+        '\nControlla il prezzo sul tuo grafico prima di entrare.';
+      await notify(fetchImpl, topic, 'Warrior ' + r.verdict + ' ' + m.id, body, 4, r.verdict === 'BUY' ? 'chart_with_upwards_trend' : 'chart_with_downwards_trend');
       state[key] = barT; sent.push(key);
       try { // archivio segnali letto dall'app (ALERT Warrior)
         const fp = path.join(dir, 'signals.json'); let arr = [];
         try { arr = JSON.parse(fs.readFileSync(fp, 'utf8')); } catch (e) {}
-        arr.unshift({ id: key + ':' + barT, ts: barT + tf * 60000, market: m.label || m.id, dir: r.verdict, entry: r.entry, sl: r.sl, tp: r.tp[0], src: 'FXT1' });
+        arr.unshift({ id: key + ':' + barT, ts: barT + tf * 60000, market: m.label || m.id, dir: r.verdict, entry: r.entry, zlo: zA, zhi: zB, fm: true, src: 'FM' });
         const lim = now - 48 * 3600000; arr = arr.filter(a => a.ts > lim).slice(0, 50);
         fs.writeFileSync(fp, JSON.stringify(arr, null, 1) + '\n');
       } catch (e) { console.log('signals.json: ' + e.message); }
-    } catch (e) { console.log(m.id + ': errore ' + e.message); }
+    } catch (e) { console.log(m.id + ': errore ' + e.message); hadErr = true; L.push({ market: m.id, verdict: 'ERR', reason: String(e.message).slice(0, 80) }); }
   }
+  // ---- diario (log.json): letto dall'app, scritto solo quando cambia qualcosa o ogni 30 minuti
+  let lg = { lastRun: 0, errStreak: 0, items: [] };
+  const lp = path.join(dir, 'log.json');
+  try { lg = JSON.parse(fs.readFileSync(lp, 'utf8')); } catch (e) {}
+  state.errStreak = hadErr ? (state.errStreak || 0) + 1 : 0;
+  let changed = now - (lg.lastRun || 0) >= 30 * 60000;
+  for (const x of L) {
+    const prev = lg.items.find(q => q.market === x.market);
+    if (!prev || prev.verdict !== x.verdict || prev.reason !== x.reason || now - prev.ts >= 60 * 60000) { lg.items.unshift(Object.assign({ ts: now }, x)); changed = true; }
+  }
+  if (state.errStreak === 3) { try { await notify(fetchImpl, topic, 'Warrior Watcher: errori ripetuti', 'Gli ultimi 3 controlli hanno avuto errori sui dati. Apri la scheda Actions su GitHub per i dettagli.', 4, 'warning'); } catch (e) { console.log('avviso errori: ' + e.message); } }
+  if (state.errStreak !== (lg.errStreak || 0)) changed = true;
+  lg.items = lg.items.filter(q => q.ts > now - 48 * 3600000).slice(0, 150);
+  lg.lastRun = changed ? now : lg.lastRun; lg.errStreak = state.errStreak;
+  if (changed) fs.writeFileSync(lp, JSON.stringify(lg, null, 1) + '\n');
   if (cfg.heartbeat) { // un messaggio al giorno (07:00-07:59 UTC) per sapere che il controllo e' vivo
     const d = new Date(now), day = d.toISOString().slice(0, 10);
+    let sigN = 0; try { sigN = JSON.parse(fs.readFileSync(path.join(dir, 'signals.json'), 'utf8')).filter(a => a.ts > now - 864e5).length; } catch (e) {}
+    const errN = lg.items.filter(q => q.verdict === 'ERR' && q.ts > now - 864e5).length;
     if (d.getUTCHours() === 7 && state.heartbeat !== day) {
-      try { await notify(fetchImpl, topic, 'Warrior Watcher attivo', 'Il controllo automatico funziona. Nessuna azione richiesta.', 2, 'white_check_mark'); state.heartbeat = day; } catch (e) { console.log('heartbeat: ' + e.message); }
+      try { await notify(fetchImpl, topic, 'Warrior Watcher attivo', 'Il controllo automatico funziona. Ultime 24 ore: ' + sigN + ' segnali inviati, ' + errN + ' errori sui dati. Nessuna azione richiesta.', 2, 'white_check_mark'); state.heartbeat = day; } catch (e) { console.log('heartbeat: ' + e.message); }
     }
   }
   fs.writeFileSync(sp, JSON.stringify(state, null, 1) + '\n');
