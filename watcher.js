@@ -28,13 +28,29 @@ async function fromYahoo(fetchImpl, m, now) {
         if ([q.open[i], q.high[i], q.low[i], q.close[i]].every(v => v != null))
           out.push({ t: ts * 1000, o: q.open[i], h: q.high[i], l: q.low[i], c: q.close[i] });
       });
-      if (out.length > 100) return out;
+      if (out.length > 100) { out.sym = s; return out; }
       throw new Error('pochi dati ' + s);
     } catch (e) { lastErr = e; }
   }
   throw lastErr;
 }
 const SOURCES = { kraken: fromKraken, yahoo: fromYahoo };
+
+/* archivio storico: aggiunge a data/<MERCATO>_M5.csv le candele M5 chiuse, scrivendo al massimo una volta all'ora */
+function archive(dir, state, m, m5, now, srcName) {
+  state.arch = state.arch || {}; state.archW = state.archW || {};
+  const last = state.arch[m.id] || 0;
+  const fresh = m5.filter(b => b.t > last);
+  if (!fresh.length) return;
+  if (last && now - (state.archW[m.id] || 0) < 3600000) return;
+  const dd = path.join(dir, 'data'); fs.mkdirSync(dd, { recursive: true });
+  const fp = path.join(dd, m.id + '_M5.csv');
+  let txt = fs.existsSync(fp) ? '' : 'time_utc,open,high,low,close,source\n';
+  for (const b of fresh) txt += new Date(b.t).toISOString().slice(0, 19) + 'Z,' + b.o + ',' + b.h + ',' + b.l + ',' + b.c + ',' + srcName + '\n';
+  fs.appendFileSync(fp, txt);
+  state.arch[m.id] = fresh[fresh.length - 1].t; state.archW[m.id] = now;
+  console.log(m.id + ': archivio +' + fresh.length + ' candele');
+}
 
 function params(m, bars) {
   const base = Object.assign({}, E.STRATEGIES.FXT1.p, { h0: 0, h1: 24 }); // 24 ore su 24: la finestra oraria non e' confermata dai dati
@@ -73,8 +89,9 @@ async function main(opts) {
   if (process.env.WATCHER_TEST === '1') { await notify(fetchImpl, topic, 'Test Warrior Watcher', 'Se leggi questo messaggio le notifiche funzionano.', 3, 'tada'); console.log('messaggio di prova inviato'); return sent; }
   for (const m of cfg.markets) {
     try {
-      let m5 = (await SOURCES[m.source](fetchImpl, m, now)).filter(b => b.t + 300000 <= now); // solo candele chiuse
+      const raw = await SOURCES[m.source](fetchImpl, m, now); const symName = raw.sym; let m5 = raw.filter(b => b.t + 300000 <= now); // solo candele chiuse
       m5.sort((a, b) => a.t - b.t);
+      try { archive(dir, state, m, m5, now, m.source === 'yahoo' ? (symName || m.symbols[0]) : m.source); } catch (e) { console.log('archivio: ' + e.message); }
       if (!m5.length || now - (m5[m5.length - 1].t + 300000) > 20 * 60000) { console.log(m.id + ': mercato chiuso o dati fermi'); L.push({ market: m.id, verdict: 'CLOSED', reason: 'w_closed' }); continue; }
       const tf = m.tf || 15;
       let b = E.aggregate(m5, tf);
