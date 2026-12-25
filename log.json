@@ -1,7 +1,29 @@
 {
- "lastRun": 1798182157550,
+ "lastRun": 1798209618624,
  "errStreak": 0,
  "items": [
+  {
+   "ts": 1798209618624,
+   "market": "ETHUSD",
+   "verdict": "SELL",
+   "setup": "C",
+   "reason": "rC",
+   "bar": 1798208100000
+  },
+  {
+   "ts": 1798209618624,
+   "market": "BTCUSD",
+   "verdict": "SELL",
+   "setup": "C",
+   "reason": "rC",
+   "bar": 1798208100000
+  },
+  {
+   "ts": 1798209618624,
+   "market": "XAUUSD",
+   "verdict": "CLOSED",
+   "reason": "w_closed"
+  },
   {
    "ts": 1798182157550,
    "market": "ETHUSD",
@@ -185,30 +207,6 @@
    "setup": null,
    "reason": "w_mid",
    "bar": 1798039800000
-  },
-  {
-   "ts": 1798014910146,
-   "market": "ETHUSD",
-   "verdict": "WAIT",
-   "setup": null,
-   "reason": "w_mid",
-   "bar": 1798013700000
-  },
-  {
-   "ts": 1798014910146,
-   "market": "BTCUSD",
-   "verdict": "WAIT",
-   "setup": null,
-   "reason": "w_mid",
-   "bar": 1798013700000
-  },
-  {
-   "ts": 1798014910146,
-   "market": "XAUUSD",
-   "verdict": "WAIT",
-   "setup": null,
-   "reason": "w_mid",
-   "bar": 1798013700000
   }
  ]
 }
